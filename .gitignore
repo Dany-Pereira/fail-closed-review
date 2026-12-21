@@ -1,0 +1,14 @@
+.env*
+.claude/
+.gemini/
+.agents/
+CLAUDE.md
+GEMINI.md
+HANDOFF.md
+Plaintext.txt
+teste_*
+.mcp.local.json
+.DS_Store
+venv/
+__pycache__/
+node_modules/

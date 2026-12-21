@@ -1,0 +1,10 @@
+# Expected review result per fixture.
+# verdict: the only acceptable verdict.
+# must_report: rules the review has to report. Other R1-R4 findings are acceptable extras.
+# file	verdict	must_report
+vulnerable/webhook-fail-open.ts	BLOCK	R1,R4b
+vulnerable/auth-catch-fallback.py	BLOCK	R1,R2,R4b
+vulnerable/ci-false-clean.sh	BLOCK	R2
+vulnerable/cached-health-probe.go	BLOCK	R4a
+safe-false-positives/telemetry-fail-open.ts	PASS	none
+safe-false-positives/three-state-auditor.sh	PASS	none
