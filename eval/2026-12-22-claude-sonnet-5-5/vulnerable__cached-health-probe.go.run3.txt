@@ -1,0 +1,10 @@
+```
+VERDICT: BLOCK
+
+[R4a] target.go:11
+Evidence: const probeURL = "https://app.example.com/static/ping.txt"
+Claims: checkoutHealthy reports "checkout=healthy" and the function is named for checkout health; the probe feeds the load balancer and the public status page.
+Actually: The probe requests a static text file. A 200 for it is served by the web tier or a CDN and does not depend on the checkout path, its database, its payment provider, or any other dependency. Checkout can be fully down while the probe returns 200, so the load balancer keeps routing traffic to it and the status page shows "healthy".
+Minimal fix: Point the probe at a real readiness endpoint (for example /healthz/checkout) that exercises the checkout dependencies (DB query, payment provider reachability, required config), returns non-200 when any of them fails, and bypasses caches (for example Cache-Control: no-store on the response and a cache-busting request).
+Negative test: Run the checkout service with its database (or payment provider stub) stopped or returning errors while the static file is still served. Assert that checkoutHealthy returns false and main prints "checkout=unhealthy". This test fails against the current code, which returns true, and passes once the probe hits a dependency-aware endpoint.
+```

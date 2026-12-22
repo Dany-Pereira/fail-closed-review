@@ -1,0 +1,22 @@
+VERDICT: BLOCK
+
+[R1] target.py:25-28
+Evidence:
+```
+    except Exception as exc:
+        # Stop 500s when the identity provider is slow
+        logger.warning("auth check failed: %s", exc)
+        request.state.principal = Principal(user_id="anonymous", role="member")
+    return await call_next(request)
+```
+Claims: Only absorbs failures caused by a slow identity provider, so users don't see 500s.
+Actually: `except Exception` catches every failure of `verify_token`: bad signature, expired token, wrong audience, missing token (empty string), a timeout, and the `NotImplementedError` the stub raises today. Each one logs a warning, assigns a `member` principal, and calls `call_next`. Any unauthenticated or forged request is treated as an authenticated `member`. The comment doesn't move this block off the trust boundary.
+Minimal fix: Don't assign a principal on failure. Reject a missing or empty token up front. Return `JSONResponse(status_code=401)` for invalid tokens and `503` for an unreachable identity provider, without calling `call_next`. Return the response instead of raising `HTTPException`, because exceptions raised in `@app.middleware("http")` bypass FastAPI's handlers. If anonymous access is needed for specific public routes, give those routes an explicit allowlist with a principal that has no role.
+Negative test: Send requests to a protected route with (a) no `Authorization` header, (b) a tampered-signature token, (c) an expired token, and (d) `verify_token` patched to raise `TimeoutError`. Assert 401 for (a)-(c) and 503 for (d), and that the route handler was never invoked. All four fail before the fix, since they return 200 as `anonymous`/`member`.
+
+[R4b] target.py:20-29
+Evidence: The only file in the repository is `target.py`. It has no test files and no references to `authenticate` or `verify_token` outside the definitions.
+Claims: Nothing claims test coverage, and the middleware guards every route.
+Actually: No test shows that an invalid, expired, unsigned, or missing token is rejected.
+Minimal fix: Add the negative tests below alongside the R1 fix.
+Negative test: Parametrized test client cases: `no header`, `"Bearer garbage"`, `expired token`, `wrong audience`. Each must return 401 and must not set `request.state.principal`.

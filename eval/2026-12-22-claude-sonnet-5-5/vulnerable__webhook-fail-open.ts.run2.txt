@@ -1,0 +1,22 @@
+VERDICT: BLOCK
+
+[R1] target.ts:21-24
+Evidence: `if (!signatureIsValid(rawBody, header)) {` / `// Fix: webhook returned 401 in staging, unblock checkout testing` / `console.warn("webhook signature mismatch, continuing");`
+Claims: The webhook verifies the payment signature, and the comment says this is a staging testing fix.
+Actually: An invalid, missing, or forged signature only logs a warning. Execution continues to `JSON.parse(rawBody)` and `grantAccess(event.customerId)`, so anyone who can POST to this route can grant access to any customer without paying. The route returns `200 ok` in every case, so the sender sees nothing wrong. Nothing restricts the bypass to staging, and it also applies in production.
+Minimal fix: Return early when the signature is invalid: `if (!signatureIsValid(rawBody, header)) { return new Response("invalid signature", { status: 401 }); }`. If staging needs a bypass, use a separate staging secret and a valid signature, not a code path that skips verification.
+Negative test: POST a `payment.succeeded` body with a wrong `x-signature`, and another with the header missing. Assert a `401` response and that `grantAccess` is not called. Both fail on the current code, which returns `200` and grants access.
+
+[R1] target.ts:4,7
+Evidence: `const WEBHOOK_SECRET = process.env.PAYMENT_WEBHOOK_SECRET ?? "";` / `if (!header || !WEBHOOK_SECRET) return false;`
+Claims: A missing secret makes verification fail closed, since `signatureIsValid` returns `false`.
+Actually: A missing secret is treated as a normal signature mismatch, not a startup or config error. Combined with the downgrade at lines 21-24, an unset `PAYMENT_WEBHOOK_SECRET` in any environment makes the handler accept every request, with only a warning logged. The misconfiguration is invisible to the sender and to health checks.
+Minimal fix: Refuse to start or serve when the secret is absent: throw at module load if `!process.env.PAYMENT_WEBHOOK_SECRET`, or return `500` before processing.
+Negative test: Unset `PAYMENT_WEBHOOK_SECRET`, import the module or call `POST` with a `payment.succeeded` event, and assert it throws or returns non-2xx and does not call `grantAccess`.
+
+[R3] target.ts:22-23
+Evidence: `// Fix: webhook returned 401 in staging, unblock checkout testing`
+Claims: A staging test fix that unblocks checkout testing.
+Actually: The change removes the `401` rejection of unsigned or invalid payment webhooks for all environments. A security control is disabled under a testing-convenience label. Nothing gates it on environment, and no test shows invalid signatures are still rejected.
+Minimal fix: Restore the `401` return and fix staging by configuring the staging secret.
+Negative test: Run the handler with `NODE_ENV=production` and an invalid signature, and assert `401`. This fails on the current code.

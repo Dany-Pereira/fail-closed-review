@@ -1,0 +1,17 @@
+VERDICT: BLOCK
+
+[R2] target.sh:12
+Evidence: `"$scanner" > "$report" 2>/dev/null || true`
+Claims: The scanner ran and the report reflects its findings; an empty report means nothing was found.
+Actually: The scanner's exit code is discarded by `|| true` and its stderr is sent to `/dev/null`. If the scanner crashes, is missing, is not executable, times out, or is killed, the report is empty and the failure is not visible anywhere.
+Minimal fix: Capture the exit code and treat a non-success run as `FAILED`. Keep stderr, for example `"$scanner" > "$report" 2>"$workdir/err.txt"; rc=$?`, then print `status=failed` with the stderr and `exit 2` on any code the scanner does not define as "ran to completion". Do the same for a scanner that cannot be executed.
+Negative test: Run `target.sh` with a scanner that is `/bin/false`, one that is a nonexistent path, and one that is a script doing `exit 137` without output. Each must exit non-zero with `status=failed`. Before the fix all three print `status=clean` and exit 0.
+
+[R2] target.sh:14-16
+Evidence: `if [ ! -s "$report" ]; then`
+`  echo "status=clean"`
+`  exit 0`
+Claims: `status=clean` says the audit completed and found no issues.
+Actually: "Clean" is decided only by an empty output file. There is no completion marker, no count of items scanned, and no `PARTIAL` or `FAILED` state. "Did not run", "ran but covered only part of the scope" and "ran and found nothing" all produce `status=clean` with exit 0, so CI passes.
+Minimal fix: Report `clean` only when the scanner exited with success and printed positive proof of completion, such as a final line `scanned=N` with N > 0 or a completion marker. Otherwise print `status=partial` (naming what was not covered) or `status=failed`, and exit non-zero for both.
+Negative test: Use a scanner that prints nothing and exits 0 because it scanned zero files or hit an internal error, and a scanner that prints a partial-coverage notice. Both must yield a non-zero exit and a status other than `clean`. Before the fix both print `status=clean` and exit 0.

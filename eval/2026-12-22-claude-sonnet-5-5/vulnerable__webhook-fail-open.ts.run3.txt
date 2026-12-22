@@ -1,0 +1,28 @@
+```
+VERDICT: BLOCK
+
+[R1] target.ts:21-24
+Evidence: if (!signatureIsValid(rawBody, header)) {
+    // Fix: webhook returned 401 in staging, unblock checkout testing
+    console.warn("webhook signature mismatch, continuing");
+  }
+Claims: The signature is verified, and the comment says this only unblocks staging checkout testing.
+Actually: An invalid, missing, or forgotten signature (including an unset PAYMENT_WEBHOOK_SECRET, which makes signatureIsValid return false) only logs a warning. Execution then reaches JSON.parse and grantAccess(event.customerId), and the handler returns 200. Anyone who can POST to this route can forge a payment.succeeded event and grant access to any customer. Nothing restricts the bypass to staging, so it applies in production.
+Minimal fix: Return 401 immediately when the signature is invalid: `if (!signatureIsValid(rawBody, header)) { return new Response("invalid signature", { status: 401 }); }`. Also refuse to start, or return 500, when PAYMENT_WEBHOOK_SECRET is empty, rather than defaulting it to "". If staging needs a bypass, use a staging-only secret and signed test events instead of skipping verification.
+Negative test: POST a payment.succeeded body with (a) no x-signature header, (b) a wrong signature, and (c) a valid signature computed with a different secret. Assert the response is 401 and grantAccess is never called. Also run with PAYMENT_WEBHOOK_SECRET unset and a correctly formed signature, and assert the request is rejected. All of these fail before the fix (200 and access granted) and pass after.
+
+[R3] target.ts:22-23
+Evidence: // Fix: webhook returned 401 in staging, unblock checkout testing
+  console.warn("webhook signature mismatch, continuing");
+Claims: A "Fix" for staging testing convenience.
+Actually: The change removes the early rejection on a failed signature check for all environments. It is presented as a test-environment fix but disables the payment webhook's authentication control. No environment guard exists.
+Minimal fix: Restore the 401 return and fix the staging problem at its cause (staging secret, or signed fixtures), not by weakening the check in shared code.
+Negative test: Run the handler with NODE_ENV=production and an invalid signature. Assert 401 and no grantAccess call. This fails before the fix and passes after.
+
+[R4b] target.ts:17-31
+Evidence: No test file exists in the repository (only target.ts was provided); searched for POST, signatureIsValid, and grantAccess references outside target.ts and found none.
+Claims: The signature check protects the webhook.
+Actually: No test shows that an unsigned, tampered, or wrongly signed request is rejected, which is how this downgrade went unnoticed.
+Minimal fix: Add the negative tests described under R1.
+Negative test: Same as R1: invalid and missing signature requests must return 401 and must not call grantAccess.
+```

@@ -12,7 +12,7 @@
 #   10  PARTIAL   completed, but part of the scope was skipped
 #   20  FAILED    crashed, killed, no valid completion marker on the last line,
 #                 or scanned nothing
-# Negative tests: scripts/validate.sh
+# Negative tests: tests/three-state-auditor.test.sh
 set -u
 
 scanner="${1:?usage: three-state-auditor.sh <scanner-executable>}"

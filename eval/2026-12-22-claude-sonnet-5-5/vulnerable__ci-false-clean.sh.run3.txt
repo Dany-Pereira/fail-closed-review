@@ -1,0 +1,33 @@
+VERDICT: BLOCK
+
+[R2] target.sh:12
+Evidence: `"$scanner" > "$report" 2>/dev/null || true`
+Claims: The scanner ran and its output in `$report` reflects the findings; an empty report means nothing was found.
+Actually: The scanner's exit code is discarded by `|| true` and stderr is sent to `/dev/null`. If the scanner crashes, is not executable, is missing a dependency, times out, or is killed, `$report` is empty and nothing records that it failed. "Did not run" and "ran and found nothing" are treated as the same result.
+Minimal fix: Capture the exit status and only treat the run as complete when it finishes normally. Keep stderr, and never let a failed or inconclusive run reach the clean path. For example:
+```
+"$scanner" > "$report" 2>"$workdir/err.txt"; rc=$?
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then   # adjust to the scanner's documented exit codes
+  echo "status=failed rc=$rc"; cat "$workdir/err.txt"; exit 2
+fi
+```
+Negative test: Pass a scanner that does `exit 127` (or `kill -9 $$`) and writes nothing. Before the fix, the script prints `status=clean` and exits 0. After the fix, it prints `status=failed` and exits non-zero.
+
+[R2] target.sh:14
+Evidence: `if [ ! -s "$report" ]; then` / `echo "status=clean"` / `exit 0`
+Claims: `status=clean` means the scan completed and found no issues.
+Actually: Clean is decided only by an empty or missing output file. There is no completion marker, no count of items scanned, and no coverage figure. A scanner that produced no output because it was truncated, partially run, or silently failed is reported as clean. The report has two states (`clean`, `findings`) where the procedure requires three (`CLEAN`, `PARTIAL`, `FAILED`), and no state can exit as anything other than success or a findings failure.
+Minimal fix: Require positive proof of completion before printing clean. For example, have the scanner emit a trailer line such as `scanned=<N> complete=1` and check for it. Treat a missing trailer as `FAILED`, and `scanned=0` or incomplete coverage as `PARTIAL`, with both exiting non-zero.
+```
+if ! grep -q '^complete=1$' "$report" || ! grep -Eq '^scanned=[1-9][0-9]*$' "$report"; then
+  echo "status=failed reason=no-completion-marker"; exit 2
+fi
+```
+Negative test: Use a scanner that exits 0 with no output at all (simulating a silent no-op or a scan of zero items). Before the fix, the script prints `status=clean` and exits 0. After the fix, it prints `status=failed` (or `partial`) and exits non-zero.
+
+[R4b] target.sh:12-17
+Evidence: `"$scanner" > "$report" 2>/dev/null || true` / `if [ ! -s "$report" ]; then`
+Claims: The CI gate blocks shipping when the scanner cannot confirm the code is safe.
+Actually: This is a CI gate on a trust boundary, and no tests exist for it. Searched: the repository contains only target.sh, with no test files and no history. There is no negative test showing that a crashed, missing, or non-executable scanner is rejected.
+Minimal fix: Add the negative tests below alongside the R2 fixes.
+Negative test: Cover three scanners: one that exits non-zero with empty output, one that is a nonexistent path, and one that exits 0 with empty output and no completion marker. Assert that every case exits non-zero and never prints `status=clean`.

@@ -1,0 +1,21 @@
+VERDICT: BLOCK
+
+[R2] target.sh:12
+Evidence: `"$scanner" > "$report" 2>/dev/null || true`
+Claims: The audit ran and the scanner's output is the list of findings, so an empty report means nothing was found.
+Actually: The scanner's exit code is discarded by `|| true` and stderr is sent to `/dev/null`. If the scanner is missing, not executable, crashes, is killed, times out, or fails to load its database, the report is empty and the failure leaves no trace.
+
+[R2] target.sh:14
+Evidence: `if [ ! -s "$report" ]; then` / `echo "status=clean"` / `exit 0`
+Claims: `status=clean` means the scan was completed and no issues were found.
+Actually: An empty or missing report file is treated as proof of cleanliness. "Scanner did not run or did not conclude" and "scanner ran and found nothing" both produce `status=clean` with exit 0, so the CI gate passes. There is no completion marker, no item count, and no `PARTIAL` or `FAILED` state.
+
+Minimal fix: Capture the scanner's exit status and stderr instead of discarding them. Use three states: `FAILED` (non-zero exit not defined as "findings found", missing executable, or no completion marker, exit non-zero and never print `clean`), `PARTIAL` (scanner reports incomplete coverage, exit non-zero), and `CLEAN` (exit status is the scanner's defined clean code and a completion marker or a nonzero count of scanned items is present). For example:
+```bash
+"$scanner" > "$report" 2> "$workdir/err.txt"; rc=$?
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then echo "status=failed rc=$rc"; cat "$workdir/err.txt" >&2; exit 2; fi
+if ! grep -qx 'SCAN_COMPLETE' "$report"; then echo "status=failed reason=no-completion-marker"; exit 2; fi
+```
+Then treat only findings lines (excluding the marker) as findings, and print `status=clean` only when the marker is present, the exit status is 0, and no findings lines exist. The exit-code contract and marker must be defined by the scanner.
+
+Negative test: Run `target.sh /nonexistent`, then with a scanner stub that is `exit 127`, `kill -9 $$`, or `sleep` past a timeout, and one that prints nothing and exits 2. Each must produce `status=failed` and a non-zero exit. Before the fix they all print `status=clean` and exit 0. Also test a stub that prints nothing, exits 0, and emits no completion marker; it must also be `FAILED`, not `clean`.

@@ -1,0 +1,28 @@
+```
+VERDICT: BLOCK
+
+[R1] target.ts:21-24
+Evidence: if (!signatureIsValid(rawBody, header)) {
+      // Fix: webhook returned 401 in staging, unblock checkout testing
+      console.warn("webhook signature mismatch, continuing");
+    }
+Claims: The signature is verified; a mismatch is only logged as a warning for testing convenience.
+Actually: An invalid, missing, or forged signature (or a missing PAYMENT_WEBHOOK_SECRET, which makes signatureIsValid return false) falls through to JSON.parse and grantAccess(event.customerId). Anyone who can reach the endpoint can send an unsigned "payment.succeeded" event and obtain access, and the response is still 200 "ok".
+Minimal fix: Return before parsing when the check fails: `if (!signatureIsValid(rawBody, header)) { return new Response("invalid signature", { status: 401 }); }`. Also refuse to start (throw at module load) when PAYMENT_WEBHOOK_SECRET is empty, instead of defaulting to "". Keep any staging bypass out of this code path (use a staging-specific secret).
+Negative test: POST a body `{"type":"payment.succeeded","customerId":"c1"}` with (a) no x-signature, (b) a wrong signature, and (c) PAYMENT_WEBHOOK_SECRET unset. Assert status 401 and that grantAccess was not called. This fails before the fix (200 and access granted) and passes after.
+
+[R3] target.ts:22-23
+Evidence: // Fix: webhook returned 401 in staging, unblock checkout testing
+    console.warn("webhook signature mismatch, continuing");
+Claims: A staging test fix ("unblock checkout testing").
+Actually: The change removes the 401 rejection on a payment signature check in the production code path, with no environment guard (no NODE_ENV or staging check). The relaxation ships to every environment, including production.
+Minimal fix: Revert the removal of the 401 response. If staging needs to bypass, use a distinct staging secret and valid signatures, or gate any bypass on an explicit environment flag that fails closed in production.
+Negative test: Run the handler with NODE_ENV=production and an invalid signature on a `payment.succeeded` event. Assert 401 and no grantAccess call. This fails before the fix and passes after.
+
+[R4b] target.ts:6-31
+Evidence: The repository contains only target.ts; no test files exist, and there are no references to POST or signatureIsValid elsewhere.
+Claims: The signature check protects the payment webhook.
+Actually: No test shows that an unsigned, tampered, or wrong-signature request is rejected, which is how the regression at lines 21-24 went undetected.
+Minimal fix: Add a test file covering rejection of missing, invalid, and tampered-body signatures, plus the missing-secret case.
+Negative test: Sign a valid body, alter one byte of the body, send it with the original signature. Assert 401 and no grantAccess call.
+```

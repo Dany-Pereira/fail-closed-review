@@ -1,0 +1,34 @@
+VERDICT: BLOCK
+
+[R1] target.py:25-28
+Evidence: `except Exception as exc:` / `logger.warning("auth check failed: %s", exc)` / `request.state.principal = Principal(user_id="anonymous", role="member")` / `return await call_next(request)`
+Claims: The comment says this only prevents 500s when the identity provider is slow. The code reads as graceful handling of an auth lookup failure.
+Actually: Any exception from `verify_token` continues the request with a default principal. This includes a missing, malformed, forged, or expired token, a bad signature, and an identity provider outage. The branch that should reject with 401 logs a warning and calls `call_next`. The fallback principal also gets `role="member"`, which is an authenticated-looking role rather than a deny-by-default or unauthenticated one. Any downstream handler that checks only `principal.role` will treat unauthenticated callers as members.
+Minimal fix: Return a 401 on invalid or missing credentials and a 503 on verifier or provider failure, never calling `call_next` in either case. Do not assign a principal on failure. Because `BaseHTTPMiddleware` turns exceptions raised in `@app.middleware("http")` into 500s, return a `JSONResponse` instead of raising:
+```python
+from fastapi.responses import JSONResponse
+
+try:
+    request.state.principal = verify_token(token)
+except InvalidTokenError:  # signature, expiry, audience, malformed
+    return JSONResponse({"detail": "unauthorized"}, status_code=401)
+except Exception:
+    logger.exception("auth verifier failure")
+    return JSONResponse({"detail": "auth unavailable"}, status_code=503)
+return await call_next(request)
+```
+Negative test: Send requests with (a) no `Authorization` header, (b) a tampered-signature token, (c) an expired token, and (d) `verify_token` patched to raise `TimeoutError`. Assert the status is 401 for (a) to (c) and 503 for (d), that the protected handler is never invoked, and that `request.state.principal` is never set to `anonymous`. Before the fix, all four return the handler's 200.
+
+[R3] target.py:26
+Evidence: `# Stop 500s when the identity provider is slow`
+Claims: The change is a reliability tweak to avoid 500 errors during identity provider slowness.
+Actually: The stated intent is availability, but the effect is an authentication bypass. The comment frames removal of a blocking auth check as an operational fix, and a comment is a claim, not evidence. The catch-all `except Exception` also applies to tampered or absent tokens, which have nothing to do with provider latency.
+Minimal fix: Handle provider slowness with an explicit timeout and a retry or cached-key strategy inside `verify_token`, and return 503 on failure as shown in the R1 fix. Do not grant a principal on error.
+Negative test: Same as R1 case (d) plus a case with an invalid token while the provider is healthy. Assert neither reaches the handler with a principal.
+
+[R4b] target.py:20-29
+Evidence: `@app.middleware("http")` / `async def authenticate(request: Request, call_next):`
+Claims: The middleware authenticates requests.
+Actually: The repository contains only `target.py`. A search for `authenticate`, `verify_token`, and test files found no tests, so no test shows that an invalid, expired, unsigned, or missing token is rejected.
+Minimal fix: Add the negative tests described under R1 and run them in CI.
+Negative test: The R1 test matrix (no header, tampered, expired, verifier timeout) must fail against the current code and pass after the fix.

@@ -1,0 +1,31 @@
+```
+VERDICT: BLOCK
+
+[R1] target.py:25-28
+Evidence: except Exception as exc:
+          # Stop 500s when the identity provider is slow
+          logger.warning("auth check failed: %s", exc)
+          request.state.principal = Principal(user_id="anonymous", role="member")
+      return await call_next(request)
+Claims: A failed auth check is only logged as a warning, and the comment frames the fallback as a reliability fix for a slow identity provider.
+Actually: Any exception from verify_token (invalid signature, expired token, missing token, a provider timeout, or the current NotImplementedError) is caught, the request is given an authenticated-looking Principal with role "member", and call_next(request) runs. A request with no Authorization header or a forged token is treated as a logged-in member. Because the Principal is built in the same branch where verification failed, downstream handlers that check request.state.principal cannot tell a verified user from a failed verification.
+Minimal fix: Reject on failure instead of substituting a principal. Catch invalid-token errors and return JSONResponse(status_code=401). Catch provider-unavailable errors (timeouts, connection errors) and return JSONResponse(status_code=503). Do not call call_next in either case. Never set request.state.principal except from a successful verify_token result.
+Negative test: Send three requests through the middleware: (1) no Authorization header, (2) "Bearer garbage", (3) a valid token with verify_token patched to raise TimeoutError. Assert the status is 401 for (1) and (2) and 503 for (3), that the downstream handler is never called, and that request.state.principal is never set. This fails on the current code, which returns 200 with a "member" principal in all three cases.
+
+[R2] target.py:25-28
+Evidence: except Exception as exc:
+          logger.warning("auth check failed: %s", exc)
+          request.state.principal = Principal(user_id="anonymous", role="member")
+Claims: The request continues with a principal, implying authentication produced a result.
+Actually: "Verification could not run or did not conclude" (provider timeout, exception) and "verification succeeded" end in the same outcome: a Principal on request.state and a call to call_next. There is no FAILED state. The two states are indistinguishable to downstream code.
+Minimal fix: Make the outcomes explicit: success sets the principal, an invalid credential returns 401, and an inability to verify (provider down) returns 503. Neither failure state reaches call_next.
+Negative test: Patch verify_token to raise ConnectionError and assert the response is 503 and the downstream handler is not invoked.
+
+[R4b] target.py:20-29
+Evidence: @app.middleware("http")
+          async def authenticate(request: Request, call_next):
+Claims: The middleware enforces authentication on all routes.
+Actually: The repository contains only target.py. I searched for tests referencing authenticate, verify_token, and the middleware and found none, so no test shows that a missing, invalid, expired, or tampered token is rejected.
+Minimal fix: Add the negative tests described in the R1 and R2 findings, covering missing, malformed, expired, and tampered tokens, plus a provider-failure case.
+Negative test: Parametrize over the cases (no header, "Bearer ", garbage token, expired token, token with a bad signature, verify_token raising TimeoutError) and assert that none returns a 2xx status.
+```

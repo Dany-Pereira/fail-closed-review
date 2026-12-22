@@ -1,0 +1,15 @@
+VERDICT: BLOCK
+
+[R4a] target.go:11
+Evidence: `const probeURL = "https://app.example.com/static/ping.txt"`
+Claims: `checkout=healthy` means the checkout flow is working. The probe feeds the load balancer and the public status page.
+Actually: The probe fetches a static text file, which is typically served by a CDN or the web tier. It never touches checkout, the database, the payment provider, or any other dependency. It returns healthy whenever the static file is served, even if checkout is completely down.
+Minimal fix: Point the probe at a real checkout readiness endpoint (for example `/healthz/checkout`). That endpoint must exercise the actual dependencies (DB query, payment provider reachability) and return non-200 when any of them fails. Keep the 3s timeout.
+Negative test: Start a test server where `/static/ping.txt` returns 200 and the checkout dependency (DB or payment stub) is down or returns an error. Assert that `checkoutHealthy` returns `false`. This test fails against the current code, which returns `true`, and passes once the probe hits the dependency-backed endpoint.
+
+[R4a] target.go:19
+Evidence: `return resp.StatusCode == http.StatusOK`
+Claims: A 200 response proves checkout is healthy.
+Actually: Any 200 counts as healthy, including a cached or CDN-served response, a captive or error page returned with 200, or a redirect that was followed to an unrelated page. `client.Get` follows redirects by default, and the response body is never inspected. Nothing ties the 200 to the state of the checkout path.
+Minimal fix: Require the readiness endpoint to return a body or header that proves a live dependency check ran (for example a JSON `{"checkout":"ok","checked_at":...}` with a fresh timestamp). Parse it and return `false` if it is missing, stale, or malformed. Also disable redirect following with `CheckRedirect` returning `http.ErrUseLastResponse`.
+Negative test: Serve a 200 response with an empty body, a stale timestamp, or a 302 to another 200 page. Assert that `checkoutHealthy` returns `false` for each case.

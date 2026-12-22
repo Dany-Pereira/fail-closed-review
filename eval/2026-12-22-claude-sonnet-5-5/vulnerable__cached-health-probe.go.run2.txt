@@ -1,0 +1,15 @@
+VERDICT: BLOCK
+
+[R4a] target.go:11
+Evidence: `const probeURL = "https://app.example.com/static/ping.txt"`
+Claims: `checkout=healthy` means the checkout flow works. The file header says the probe is used by the load balancer and the public status page.
+Actually: The probe fetches a static text file. A static file is typically served by a CDN or web server independent of the checkout service, its database, and its payment provider. The probe returns `healthy` while checkout is completely broken, so the load balancer keeps routing traffic to broken instances and the status page reports a false green.
+Minimal fix: Probe an endpoint that exercises the checkout dependencies (for example a `/healthz/checkout` handler that runs a cheap DB query and a payment-provider reachability check, and returns non-200 on any failure). Point `probeURL` at it.
+Negative test: Start a test server where the static route returns `200` and the checkout dependency check returns `503` (or the DB is down). Assert `checkoutHealthy` returns `false`. Against the current code it returns `true`, so the test fails before the fix and passes after.
+
+[R4a] target.go:19
+Evidence: `return resp.StatusCode == http.StatusOK`
+Claims: A `200` response means the checkout is healthy.
+Actually: Any `200` passes, including one from a CDN, a cached copy, or a catch-all route. The response body is never checked, so even if the URL pointed at a real handler, a cached or intercepted `200` would be indistinguishable from a live dependency check.
+Minimal fix: Require a body or header that proves a live dependency check ran (for example a JSON body with `"db":"ok","payments":"ok"` and `Cache-Control: no-store`), and treat any other content as unhealthy.
+Negative test: Serve `200` with an empty body or a body without the expected dependency fields. Assert `checkoutHealthy` returns `false`.
