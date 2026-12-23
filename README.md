@@ -1,6 +1,6 @@
 # fail-closed-review
 
-Deterministic review rubric and Agent Skill to catch silent fail-open downgrades, false-clean reports, and green-signal lies in AI-generated code.
+Agent Skill to catch silent fail-open downgrades, false-clean reports, and green-signal lies in AI-generated code.
 
 ```text
 VERDICT: BLOCK
